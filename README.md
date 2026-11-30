@@ -52,3 +52,12 @@ paths); and download URLs (S3 with `versionId` for annexed files, a
 `/crn/datasets/<ds>/objects/<id>` URL otherwise; S3 honours `Range`).
 The draft query has not been checked, as it needs an API token. Run
 `OPENNEURO_LIVE=1 pytest tests/test_live.py` to re-check.
+
+## Releasing
+
+The version is derived from git tags by
+[versioningit](https://github.com/jwodder/versioningit). Publishing a GitHub
+Release tagged e.g. `v0.1.0` triggers `.github/workflows/publish.yml`, which
+builds the sdist and wheel and uploads them to PyPI via Trusted Publishing
+(configure the trusted publisher on PyPI first: owner `neuroscales`, repo
+`openneurofs`, workflow `publish.yml`, environment `pypi`).
