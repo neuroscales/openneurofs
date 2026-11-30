@@ -1,0 +1,39 @@
+[build-system]
+requires = ["hatchling", "hatch-vcs"]
+build-backend = "hatchling.build"
+
+[project]
+name = "openneurofs"
+description = "An fsspec filesystem for OpenNeuro"
+readme = "README.md"
+license = {file = "LICENSE"}
+requires-python = ">=3.10"
+dependencies = ["fsspec", "aiohttp"]
+dynamic = ["version"]
+
+[project.optional-dependencies]
+auth = ["keyring"]
+test = ["pytest", "ruff"]
+
+[project.entry-points."fsspec.specs"]
+openneuro = "openneurofs:OpenNeuroFileSystem"
+
+[project.urls]
+Homepage = "https://github.com/neuroscales/openneurofs"
+
+[tool.hatch.version]
+source = "vcs"
+fallback-version = "0.0.0"
+
+[tool.hatch.build.targets.wheel]
+packages = ["openneurofs"]
+
+[tool.ruff]
+line-length = 79
+target-version = "py310"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "B", "UP"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
