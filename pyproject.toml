@@ -1,6 +1,6 @@
 [build-system]
-requires = ["hatchling", "hatch-vcs"]
-build-backend = "hatchling.build"
+requires = ["setuptools >= 61.0", "wheel", "versioningit >= 1.0"]
+build-backend = "setuptools.build_meta"
 
 [project]
 name = "openneurofs"
@@ -21,12 +21,19 @@ openneuro = "openneurofs:OpenNeuroFileSystem"
 [project.urls]
 Homepage = "https://github.com/neuroscales/openneurofs"
 
-[tool.hatch.version]
-source = "vcs"
-fallback-version = "0.0.0"
+[tool.setuptools.packages.find]
+include = ["openneurofs*"]
 
-[tool.hatch.build.targets.wheel]
-packages = ["openneurofs"]
+[tool.versioningit]
+default-version = "0+unknown"
+
+[tool.versioningit.format]
+distance = "{base_version}+{distance}.{vcs}{rev}"
+dirty = "{base_version}+{distance}.{vcs}{rev}.dirty"
+distance-dirty = "{base_version}+{distance}.{vcs}{rev}.dirty"
+
+[tool.versioningit.write]
+file = "openneurofs/_version.py"
 
 [tool.ruff]
 line-length = 79
