@@ -27,12 +27,12 @@ def _record(path, base, annexed_url=True):
         annexed = path.endswith(".nii.gz")
         key = f"SHA256E-s{len(data)}--{SHA}.nii.gz" if annexed else None
         return {
-            "id": key or f"git-{name}", "key": key, "filename": name,
+            "id": key or f"git-{name}", "filename": name,
             "directory": False, "size": len(data), "annexed": annexed,
             "urls": [f"{base}/s3/{path}"] if annexed_url and annexed else [],
         }
     tree = next(t for t, p in TREES.items() if p == path)
-    return {"id": tree, "key": None, "filename": name, "directory": True,
+    return {"id": tree, "filename": name, "directory": True,
             "size": 0, "annexed": False, "urls": []}
 
 
@@ -73,9 +73,11 @@ def server():
         m = re.search(r'tree: "([^"]+)"', query)
         parent = TREES[m[1] if m else None]
         if "recursive: true" in query:
-            # assumption: recursive filenames are relative to the dataset
-            paths = _descendants(parent)
-            recs = [dict(_record(p, base), filename=p) for p in paths]
+            # Files only, with filenames relative to the listed tree.
+            pre = parent + "/" if parent else ""
+            paths = [p for p in _descendants(parent) if p in FILES]
+            recs = [dict(_record(p, base), filename=p[len(pre):])
+                    for p in paths]
         else:
             recs = [_record(p, base) for p in _children(parent)]
         node = {"files": recs}

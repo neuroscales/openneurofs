@@ -112,7 +112,7 @@ class OpenNeuroFileSystem(AsyncFileSystem):
 
     async def _get_session(self):
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession()
+            self._session = aiohttp.ClientSession(trust_env=True)
             if not self.asynchronous:
                 weakref.finalize(self, self._close, self.loop, self._session)
         return self._session
@@ -130,7 +130,7 @@ class OpenNeuroFileSystem(AsyncFileSystem):
     # ------------------------------------------------------------------
     def _to_info(self, dataset, tag, parent, f):
         name = f["filename"]
-        if parent and not name.startswith(parent + "/"):
+        if parent:
             name = f"{parent}/{name}"
         directory = bool(f.get("directory"))
         info = {
@@ -142,8 +142,8 @@ class OpenNeuroFileSystem(AsyncFileSystem):
             "annexed": bool(f.get("annexed")),
         }
         if f.get("annexed"):
-            key = f.get("key") or f.get("id")
-            info.update(gql.digests_from_annex_key(key))
+            # The annex key (e.g. ``MD5E-s<size>--<md5>.ext``) is the `id`.
+            info.update(gql.digests_from_annex_key(f.get("id")))
         return info
 
     async def _entries(self, dataset, tag, rel):
@@ -204,8 +204,18 @@ class OpenNeuroFileSystem(AsyncFileSystem):
         raw = await gql.files(session, self.url, self.token, dataset, tag,
                               tree=tree, recursive=True)
         infos = [self._to_info(dataset, tag, rel, f) for f in raw]
-        if withdirs and rel:
-            infos.append(await self._info(path))
+        if withdirs:
+            # Recursive listings hold files only: add the implied directories.
+            have = {i["name"] for i in infos}
+            top = self._join(dataset, tag, rel)
+            for i in list(infos):
+                d = posixpath.dirname(i["name"])
+                while d != top and len(d) > len(top) and d not in have:
+                    have.add(d)
+                    infos.append({"name": d, "size": 0, "type": "directory"})
+                    d = posixpath.dirname(d)
+            if rel:
+                infos.append(await self._info(path))
         infos = sorted(
             (i for i in infos if withdirs or i["type"] == "file"),
             key=lambda i: i["name"])

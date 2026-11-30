@@ -43,8 +43,12 @@ requires the `auth` extra). It is sent as `Authorization: Bearer <token>`.
 
 ## Caveats
 
-The GraphQL queries (all in `openneurofs/_queries.py`) follow the public docs
-and still have to be confirmed against the live API: the `tree` and
-`recursive` arguments of `files`, the `key` field, the draft query, the
-filenames returned by recursive listings, and the fallback download URLs.
-Run `OPENNEURO_LIVE=1 pytest tests/test_live.py` to check.
+The GraphQL queries live in `openneurofs/_queries.py`. Checked against the
+live API (OpenNeuro 5.13.0): the `tree` and `recursive` arguments of `files`
+(they combine); the file fields (there is no `key` field, the annex key is
+the `id` of annexed files); recursive listings return files only, with
+filenames relative to the listed tree (directories are implied from the
+paths); and download URLs (S3 with `versionId` for annexed files, a
+`/crn/datasets/<ds>/objects/<id>` URL otherwise; S3 honours `Range`).
+The draft query has not been checked, as it needs an API token. Run
+`OPENNEURO_LIVE=1 pytest tests/test_live.py` to re-check.
