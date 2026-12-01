@@ -50,7 +50,12 @@ class OpenNeuroFileSystem(AsyncFileSystem):
         self._token_resolved = False
         self._session = None
         self._latest = {}    # dataset -> tag
-        self._listings = {}  # (dataset, tag, dir) -> [info]
+        # Listing cache: (dataset, tag, dir) -> [info]. Filled by `ls` and
+        # `find`, read by `info`, `ls` and `find`. Snapshots are immutable;
+        # ``@draft`` may change: use `invalidate_cache()` or a fresh
+        # filesystem (``skip_instance_cache=True``) to refresh it.
+        self._listings = {}
+        self._recursive = set()  # (dataset, tag, dir) fully cached by find
 
     # ------------------------------------------------------------------
     #   URLs and paths
@@ -146,16 +151,90 @@ class OpenNeuroFileSystem(AsyncFileSystem):
             info.update(gql.digests_from_annex_key(f.get("id")))
         return info
 
+    def invalidate_cache(self, path=None):
+        """Forget cached listings of `path` and below (all if None)."""
+        if path is None:
+            self._listings.clear()
+            self._recursive.clear()
+            self._latest.clear()
+        else:
+            dataset, tag, rel = self._split(path)
+            tag = tag or self._latest.get(dataset)
+            for cache in (self._listings, self._recursive):
+                for key in [k for k in cache if k[0] == dataset
+                            and (tag is None or k[1] == tag)
+                            and (not rel or k[2] == rel
+                                 or k[2].startswith(rel + "/"))]:
+                    if isinstance(cache, dict):
+                        del cache[key]
+                    else:
+                        cache.discard(key)
+            # Subtrees containing `path` are no longer fully cached.
+            self._recursive -= {k for k in self._recursive
+                                if k[0] == dataset and self._covers(k[2], rel)}
+        super().invalidate_cache(path)
+
+    @staticmethod
+    def _covers(top, rel):
+        return not top or rel == top or rel.startswith(top + "/")
+
+    def _covered(self, dataset, tag, rel):
+        """Is directory `rel` inside a subtree fully cached by `find`?"""
+        while True:
+            if (dataset, tag, rel) in self._recursive:
+                return True
+            if not rel:
+                return False
+            rel = posixpath.dirname(rel)
+
+    async def _tree_id(self, dataset, tag, rel):
+        info = await self._entry(dataset, tag, rel)
+        if info["type"] != "directory":
+            raise NotADirectoryError(self._join(dataset, tag, rel))
+        if info.get("id") is None:  # implied by `find`: list the parent
+            parent = posixpath.dirname(rel)
+            tree = await self._tree_id(dataset, tag, parent) if parent \
+                else None
+            session = await self._get_session()
+            raw = await gql.files(session, self.url, self.token,
+                                  dataset, tag, tree=tree)
+            entries = [self._to_info(dataset, tag, parent, f) for f in raw]
+            self._listings[(dataset, tag, parent)] = entries
+            info = next(i for i in entries if i["name"] == info["name"])
+        return info["id"]
+
+    def _fill(self, dataset, tag, rel, infos):
+        """Cache a recursive listing of `rel` (file infos) by directory."""
+        top = self._join(dataset, tag, rel)
+        prefix = len(self._join(dataset, tag, ""))
+        children = {rel: {}}
+        for info in infos:
+            name = info["name"]
+            while True:
+                d = posixpath.dirname(name)
+                drel = d[prefix:].lstrip("/") if len(d) >= len(top) else None
+                if drel is None:
+                    break
+                known = drel in children
+                children.setdefault(drel, {})[name] = info
+                if drel == rel or known:
+                    break
+                old = {i["name"]: i for i in self._listings.get(
+                    (dataset, tag, posixpath.dirname(drel)), [])}
+                info = old.get(d) or {
+                    "name": d, "size": 0, "type": "directory", "id": None,
+                    "urls": [], "annexed": False}
+                name = d
+        for drel, kids in children.items():
+            self._listings[(dataset, tag, drel)] = [
+                kids[k] for k in sorted(kids)]
+        self._recursive.add((dataset, tag, rel))
+
     async def _entries(self, dataset, tag, rel):
         """Infos of the children of directory `rel` (cached)."""
         cache = (dataset, tag, rel)
         if cache not in self._listings:
-            tree = None
-            if rel:
-                info = await self._entry(dataset, tag, rel)
-                if info["type"] != "directory":
-                    raise NotADirectoryError(self._join(dataset, tag, rel))
-                tree = info["id"]
+            tree = await self._tree_id(dataset, tag, rel) if rel else None
             session = await self._get_session()
             raw = await gql.files(session, self.url, self.token,
                                   dataset, tag, tree=tree)
@@ -199,11 +278,24 @@ class OpenNeuroFileSystem(AsyncFileSystem):
             info = await self._info(path)
             if info["type"] != "directory":
                 return {info["name"]: info} if detail else [info["name"]]
-            tree = info["id"]
-        session = await self._get_session()
-        raw = await gql.files(session, self.url, self.token, dataset, tag,
-                              tree=tree, recursive=True)
-        infos = [self._to_info(dataset, tag, rel, f) for f in raw]
+        if self._covered(dataset, tag, rel):
+            infos, todo = [], [rel]
+            while todo:
+                for i in self._listings[(dataset, tag, todo.pop())]:
+                    if i["type"] == "directory":
+                        todo.append(i["name"].split("/", 1)[1])
+                    else:
+                        infos.append(dict(i))
+        else:
+            if rel:
+                tree = await self._tree_id(dataset, tag, rel)
+            session = await self._get_session()
+            raw = await gql.files(session, self.url, self.token, dataset,
+                                  tag, tree=tree, recursive=True)
+            infos = [self._to_info(dataset, tag, rel, f) for f in raw]
+            self._fill(dataset, tag, rel,
+                       [i for i in infos if i["type"] == "file"])
+            infos = [dict(i) for i in infos]
         if withdirs:
             # Recursive listings hold files only: add the implied directories.
             have = {i["name"] for i in infos}
