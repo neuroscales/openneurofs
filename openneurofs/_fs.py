@@ -6,7 +6,7 @@ import weakref
 from urllib.parse import quote
 
 import aiohttp
-from fsspec.asyn import AsyncFileSystem, sync
+from fsspec.asyn import AsyncFileSystem, sync, sync_wrapper
 from fsspec.spec import AbstractBufferedFile
 
 from . import _graphql as gql
@@ -14,6 +14,11 @@ from ._auth import resolve_token
 
 DEFAULT_URL = "https://openneuro.org/crn/graphql"
 PROTOCOL = "openneuro"
+
+
+async def get_client(**kwargs):
+    """Default session factory: ``aiohttp.ClientSession(**kwargs)``."""
+    return aiohttp.ClientSession(**kwargs)
 
 
 def _readonly(*args, **kwargs):
@@ -36,19 +41,35 @@ class OpenNeuroFileSystem(AsyncFileSystem):
         GraphQL endpoint of the instance.
     token : str, optional
         API key. Defaults to ``$OPENNEURO_API_KEY``, then the keyring.
+    client_kwargs : dict, optional
+        Passed to ``aiohttp.ClientSession`` (e.g. ``timeout``,
+        ``connector``, ``headers``). ``trust_env`` defaults to True.
+        Skip TLS verification with
+        ``{"connector": aiohttp.TCPConnector(ssl=False)}``.
+    get_client : callable, optional
+        Coroutine function ``get_client(**client_kwargs)`` returning an
+        ``aiohttp.ClientSession``, as in fsspec's ``HTTPFileSystem``.
+
+    The session is opened lazily. Close it with ``close()``,
+    ``await fs._close()`` or ``async with fs:``; the next call opens a
+    new one. It is also closed when the filesystem is garbage-collected.
     """
 
     protocol = PROTOCOL
     root_marker = ""
 
     def __init__(self, tag=None, url=DEFAULT_URL, token=None,
+                 client_kwargs=None, get_client=get_client,
                  asynchronous=False, loop=None, **kwargs):
         super().__init__(asynchronous=asynchronous, loop=loop, **kwargs)
         self.tag = tag
         self.url = url
         self._token = token
         self._token_resolved = False
+        self.client_kwargs = {"trust_env": True, **(client_kwargs or {})}
+        self.get_client = get_client
         self._session = None
+        self._finalizer = None
         self._latest = {}    # dataset -> tag
         # Listing cache: (dataset, tag, dir) -> [info]. Filled by `ls` and
         # `find`, read by `info`, `ls` and `find`. Snapshots are immutable;
@@ -95,7 +116,7 @@ class OpenNeuroFileSystem(AsyncFileSystem):
         dataset, tag, rel = self._split(path)
         if tag is None:
             if dataset not in self._latest:
-                session = await self._get_session()
+                session = await self.set_session()
                 self._latest[dataset] = await gql.latest_tag(
                     session, self.url, self.token, dataset)
             tag = self._latest[dataset]
@@ -115,20 +136,53 @@ class OpenNeuroFileSystem(AsyncFileSystem):
             self._token_resolved = True
         return self._token
 
-    async def _get_session(self):
+    async def set_session(self):
+        """Return the aiohttp session, opening it if needed."""
         if self._session is None or self._session.closed:
-            self._session = aiohttp.ClientSession(trust_env=True)
+            self._session = await self.get_client(**self.client_kwargs)
             if not self.asynchronous:
-                weakref.finalize(self, self._close, self.loop, self._session)
+                self._finalizer = weakref.finalize(
+                    self, self.close_session, self.loop, self._session)
         return self._session
 
     @staticmethod
-    def _close(loop, session):
-        if loop is not None and loop.is_running() and not session.closed:
+    def close_session(loop, session):
+        """Close ``session`` from a finalizer (as ``HTTPFileSystem``)."""
+        if session.closed:
+            return
+        if loop is not None and loop.is_running():
             try:
-                sync(loop, session.close, timeout=1)
+                sync(loop, session.close, timeout=0.1)
+                return
             except Exception:
                 pass
+        connector = getattr(session, "_connector", None)
+        if connector is not None:
+            # close after the loop is dead
+            connector._close()
+
+    async def _close(self):
+        """Close the session (idempotent); the next call reopens one."""
+        session, self._session = self._session, None
+        if self._finalizer is not None:
+            self._finalizer.detach()
+            self._finalizer = None
+        if session is not None and not session.closed:
+            await session.close()
+
+    close = sync_wrapper(_close)
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *exc):
+        await self._close()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
 
     # ------------------------------------------------------------------
     #   Listing
@@ -195,7 +249,7 @@ class OpenNeuroFileSystem(AsyncFileSystem):
             parent = posixpath.dirname(rel)
             tree = await self._tree_id(dataset, tag, parent) if parent \
                 else None
-            session = await self._get_session()
+            session = await self.set_session()
             raw = await gql.files(session, self.url, self.token,
                                   dataset, tag, tree=tree)
             entries = [self._to_info(dataset, tag, parent, f) for f in raw]
@@ -235,7 +289,7 @@ class OpenNeuroFileSystem(AsyncFileSystem):
         cache = (dataset, tag, rel)
         if cache not in self._listings:
             tree = await self._tree_id(dataset, tag, rel) if rel else None
-            session = await self._get_session()
+            session = await self.set_session()
             raw = await gql.files(session, self.url, self.token,
                                   dataset, tag, tree=tree)
             self._listings[cache] = [
@@ -289,7 +343,7 @@ class OpenNeuroFileSystem(AsyncFileSystem):
         else:
             if rel:
                 tree = await self._tree_id(dataset, tag, rel)
-            session = await self._get_session()
+            session = await self.set_session()
             raw = await gql.files(session, self.url, self.token, dataset,
                                   tag, tree=tree, recursive=True)
             infos = [self._to_info(dataset, tag, rel, f) for f in raw]
@@ -344,7 +398,7 @@ class OpenNeuroFileSystem(AsyncFileSystem):
                 return b""
             last = "" if end is None else str(end - 1)
             headers["Range"] = f"bytes={start or 0}-{last}"
-        session = await self._get_session()
+        session = await self.set_session()
         async with session.get(url, headers=headers) as r:
             if r.status == 404:
                 raise FileNotFoundError(info["name"])
