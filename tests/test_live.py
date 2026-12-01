@@ -41,3 +41,22 @@ def test_live_find_and_digests():
     root = fs.find(ds, detail=True)
     assert all(i["type"] == "file" for i in root.values())
     assert f"{ds}/sub-01/func" in fs.find(ds, withdirs=True)
+
+
+def test_live_info_after_find(monkeypatch):
+    from openneurofs import _graphql as gql
+    calls = []
+    real = gql.query
+
+    async def counting(*args, **kwargs):
+        calls.append(args)
+        return await real(*args, **kwargs)
+
+    monkeypatch.setattr(gql, "query", counting)
+    fs = OpenNeuroFileSystem(skip_instance_cache=True)
+    found = fs.find("ds000001@1.0.0/sub-01", detail=True)
+    n = len(calls)
+    for p, i in found.items():
+        assert fs.info(p) == i
+    fs.info("ds000001@1.0.0/sub-01/anat")
+    assert len(calls) == n
