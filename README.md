@@ -23,6 +23,27 @@ fs.info("ds000001@1.0.0/sub-01/anat/sub-01_T1w.nii.gz")  # size, urls, sha256
 fs.cat_file("ds000001@1.0.0/README", start=0, end=10)
 ```
 
+## Session options and closing
+
+`client_kwargs` is passed to `aiohttp.ClientSession` (as in fsspec's
+`HTTPFileSystem`); `trust_env=True` is the default unless you override it.
+
+```python
+import aiohttp
+from openneurofs import OpenNeuroFileSystem
+
+fs = OpenNeuroFileSystem(client_kwargs={
+    "timeout": aiohttp.ClientTimeout(total=None, sock_connect=20, sock_read=180),
+    # Skip TLS verification ("insecure"):
+    # "connector": aiohttp.TCPConnector(ssl=False),
+})
+fs.ls("ds000001")
+fs.close()          # idempotent; the next call opens a new session
+```
+
+`with fs:` / `async with fs:` (or `await fs._close()`) also close it. The
+session is closed when the filesystem is garbage-collected too.
+
 ## URL format
 
 `openneuro://<dataset>[@<tag>|@draft]/<path>`
